@@ -1,0 +1,14 @@
+{
+  "name": "film2media-nuvio",
+  "version": "1.0.0",
+  "description": "Film2Media (myf2ms.top) Stremio/Nuvio Add-on and Native Nuvio Plugin",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/verify.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
