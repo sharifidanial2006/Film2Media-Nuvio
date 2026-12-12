@@ -7,6 +7,7 @@ var F2M_BASE = 'https://www.myf2ms.top';
 var TMDB_BASE = 'https://api.themoviedb.org/3';
 var TMDB_KEY = '439c478a771f35c05022f9feabcca01c';
 var CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
+var WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
 
 var UA_HEADERS = {
   'User-Agent':
@@ -15,9 +16,11 @@ var UA_HEADERS = {
   'Accept-Language': 'fa-IR,fa;q=0.9,en;q=0.8',
 };
 
+var META_CACHE = {};
 var PAGE_CACHE = {};
 var SIZE_CACHE = {};
 var CACHE_TTL_MS = 10 * 60 * 1000;
+var META_CACHE_TTL_MS = 60 * 60 * 1000;
 
 var PERSIAN_ORDINALS = [
   ['بیست و نهم', 29], ['بیست و هشتم', 28], ['بیست و هفتم', 27], ['بیست و ششم', 26],
@@ -28,6 +31,31 @@ var PERSIAN_ORDINALS = [
   ['هفتم', 7], ['ششم', 6], ['پنجم', 5], ['چهارم', 4], ['سوم', 3], ['دوم', 2],
   ['اول', 1], ['یکم', 1],
 ];
+
+function timedFetch(url, options, timeoutMs) {
+  var opts = options || {};
+  var timer = null;
+  var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  if (controller && !opts.signal) {
+    opts = Object.assign({}, opts, { signal: controller.signal });
+  }
+  var req = fetch(url, opts).catch(function () { return null; });
+  if (typeof setTimeout !== 'function') return req;
+  return Promise.race([
+    req,
+    new Promise(function (resolve) {
+      timer = setTimeout(function () {
+        if (controller) {
+          try { controller.abort(); } catch (e) {}
+        }
+        resolve(null);
+      }, timeoutMs || 6000);
+    }),
+  ]).then(function (res) {
+    if (timer) clearTimeout(timer);
+    return res;
+  });
+}
 
 function toEnglishDigits(str) {
   return String(str || '')
@@ -81,15 +109,31 @@ function parseSeasonNumber(text) {
 }
 
 function parseSeasonEpisodeFromUrl(url) {
-  var match = String(url || '').match(/[.\s_/-]S(\d{1,2})E(\d{1,3})(?:[.\s_-]|$)/i);
+  var cleanUrl = String(url || '').split('?')[0];
+  var match = cleanUrl.match(/[.\s_/-]S(\d{1,2})E(\d{1,3})(?:-?E?(\d{1,3}))?(?:[.\s_-]|$)/i);
   if (!match) return null;
-  return { season: parseInt(match[1], 10), episode: parseInt(match[2], 10) };
+  var season = parseInt(match[1], 10);
+  var epStart = parseInt(match[2], 10);
+  var epEnd = match[3] ? parseInt(match[3], 10) : epStart;
+  return {
+    season: season,
+    epStart: epStart,
+    epEnd: (epEnd >= epStart && epEnd - epStart <= 10) ? epEnd : epStart,
+  };
 }
 
-function parseEpisodeNumberFromLabel(label) {
+function parseEpisodeRangeFromLabel(label) {
   var clean = toEnglishDigits(label);
+  var rangeMatch = clean.match(/(?:قسمت|episode|ep|e)\s*0*(\d{1,3})\s*(?:تا|[-–])\s*0*(\d{1,3})/i);
+  if (rangeMatch) {
+    var start = parseInt(rangeMatch[1], 10);
+    var end = parseInt(rangeMatch[2], 10);
+    return { start: start, end: (end >= start && end - start <= 10) ? end : start };
+  }
   var m = clean.match(/(?:قسمت|episode|ep|e)\s*0*(\d{1,3})/i) || clean.match(/\b0*(\d{1,3})\b/);
-  return m ? parseInt(m[1], 10) : null;
+  if (!m) return null;
+  var n = parseInt(m[1], 10);
+  return { start: n, end: n };
 }
 
 function detectQualityTag(qualityText, url) {
@@ -121,7 +165,7 @@ function detectCodecTags(qualityText, url) {
   else if (/hdrip/i.test(qualityText || '')) tags.push('HDRip');
   else if (/hdtv/i.test(qualityText || '')) tags.push('HDTV');
 
-  return tags.join(' • ');
+  return tags.join(' ');
 }
 
 function extractEnglishTitleAndYear(wpTitle, slug) {
@@ -254,45 +298,106 @@ function scoreCandidatePost(post, targetTitles, year) {
   return best;
 }
 
+async function resolveFromWikidata(tmdbId, isTv) {
+  try {
+    var prop = isTv ? 'P4983' : 'P4947';
+    var sUrl = WIKIDATA_API + '?action=query&list=search&srsearch=haswbstatement:' + prop + '=' + encodeURIComponent(tmdbId) + '&format=json&origin=*';
+    var sRes = await timedFetch(sUrl, { headers: { 'User-Agent': UA_HEADERS['User-Agent'] } }, 6000);
+    if (!sRes || !sRes.ok) return null;
+    var sData = await sRes.json();
+    var qid = sData && sData.query && sData.query.search && sData.query.search[0] && sData.query.search[0].title;
+    if (!qid) return null;
+
+    var eUrl = WIKIDATA_API + '?action=wbgetentities&ids=' + encodeURIComponent(qid) + '&props=labels|claims&languages=en&format=json&origin=*';
+    var eRes = await timedFetch(eUrl, { headers: { 'User-Agent': UA_HEADERS['User-Agent'] } }, 6000);
+    if (!eRes || !eRes.ok) return null;
+    var eData = await eRes.json();
+    var ent = eData && eData.entities && eData.entities[qid];
+    var title = ent && ent.labels && ent.labels.en && ent.labels.en.value;
+    if (!title) return null;
+
+    var dateRaw =
+      (ent.claims && ent.claims.P577 && ent.claims.P577[0] && ent.claims.P577[0].mainsnak && ent.claims.P577[0].mainsnak.datavalue && ent.claims.P577[0].mainsnak.datavalue.value && ent.claims.P577[0].mainsnak.datavalue.value.time) ||
+      (ent.claims && ent.claims.P580 && ent.claims.P580[0] && ent.claims.P580[0].mainsnak && ent.claims.P580[0].mainsnak.datavalue && ent.claims.P580[0].mainsnak.datavalue.value && ent.claims.P580[0].mainsnak.datavalue.value.time) || '';
+    var yMatch = String(dateRaw).match(/\d{4}/);
+    return { titles: [title], year: yMatch ? yMatch[0] : '' };
+  } catch (e) {
+    return null;
+  }
+}
+
 async function resolveMeta(tmdbOrImdbId, mediaType) {
   var idStr = String(tmdbOrImdbId || '').trim();
   var isTv = mediaType === 'tv' || mediaType === 'series';
+  var cacheKey = (isTv ? 'tv:' : 'movie:') + idStr;
+
+  var cached = META_CACHE[cacheKey];
+  if (cached && (Date.now() - cached.ts) < META_CACHE_TTL_MS) {
+    return cached.data;
+  }
 
   if (idStr.indexOf('tt') === 0) {
     try {
       var cmType = isTv ? 'series' : 'movie';
-      var cmRes = await fetch(CINEMETA_BASE + '/meta/' + cmType + '/' + encodeURIComponent(idStr) + '.json');
-      if (cmRes.ok) {
+      var cmRes = await timedFetch(CINEMETA_BASE + '/meta/' + cmType + '/' + encodeURIComponent(idStr) + '.json', {}, 5000);
+      if (cmRes && cmRes.ok) {
         var cmData = await cmRes.json();
         var meta = cmData && cmData.meta;
         if (meta && meta.name) {
           var cmYear = meta.releaseInfo ? String(meta.releaseInfo).split('–')[0].split('-')[0] : '';
-          return { titles: [meta.name], year: cmYear };
+          var cmResult = { titles: [meta.name], year: cmYear };
+          META_CACHE[cacheKey] = { ts: Date.now(), data: cmResult };
+          return cmResult;
         }
       }
     } catch (e) {}
   }
 
-  try {
-    var tType = isTv ? 'tv' : 'movie';
-    var url = TMDB_BASE + '/' + tType + '/' + encodeURIComponent(idStr) + '?api_key=' + TMDB_KEY + '&append_to_response=alternative_titles,external_ids';
-    var res = await fetch(url);
-    if (res.ok) {
-      var d = await res.json();
+  var tType = isTv ? 'tv' : 'movie';
+  var tmdbUrl = TMDB_BASE + '/' + tType + '/' + encodeURIComponent(idStr) + '?api_key=' + TMDB_KEY;
+
+  var fromTmdb = timedFetch(tmdbUrl, {}, 8000)
+    .then(function (res) { return (res && res.ok) ? res.json() : null; })
+    .then(function (d) {
+      if (!d || (!d.title && !d.name)) return null;
       var titles = [];
       if (d.title) titles.push(d.title);
       if (d.name) titles.push(d.name);
-      if (d.original_title && titles.indexOf(d.original_title) === -1) titles.push(d.original_title);
-      if (d.original_name && titles.indexOf(d.original_name) === -1) titles.push(d.original_name);
-      var altList = (d.alternative_titles && (d.alternative_titles.titles || d.alternative_titles.results)) || [];
-      for (var i = 0; i < altList.length; i++) {
-        if (altList[i].title && titles.indexOf(altList[i].title) === -1) titles.push(altList[i].title);
+      if (d.original_title && /^[A-Za-z0-9\s:.'’!&+\-–—/]+$/.test(d.original_title) && titles.indexOf(d.original_title) === -1) {
+        titles.push(d.original_title);
+      }
+      if (d.original_name && /^[A-Za-z0-9\s:.'’!&+\-–—/]+$/.test(d.original_name) && titles.indexOf(d.original_name) === -1) {
+        titles.push(d.original_name);
       }
       var dateStr = d.release_date || d.first_air_date || '';
       var year = dateStr ? dateStr.split('-')[0] : '';
-      return { titles: titles, year: year };
+      return titles.length ? { titles: titles, year: year } : null;
+    })
+    .catch(function () { return null; });
+
+  var fromWikidata = resolveFromWikidata(idStr, isTv);
+
+  // Run TMDB and Wikidata in parallel; prefer whichever resolves with titles first
+  var result = await new Promise(function (resolve) {
+    var settled = false;
+    var pending = 2;
+    function done(val) {
+      pending--;
+      if (!settled && val && val.titles && val.titles.length > 0) {
+        settled = true;
+        resolve(val);
+      } else if (!settled && pending <= 0) {
+        resolve(null);
+      }
     }
-  } catch (e) {}
+    fromTmdb.then(done);
+    fromWikidata.then(done);
+  });
+
+  if (result && result.titles && result.titles.length > 0) {
+    META_CACHE[cacheKey] = { ts: Date.now(), data: result };
+    return result;
+  }
 
   return { titles: [], year: '' };
 }
@@ -305,8 +410,9 @@ async function findMatchingF2mPost(titles, year, isTv) {
       var cleanQuery = titles[tIdx].replace(/[:\-–—]/g, ' ').replace(/\s+/g, ' ').trim();
       var searchUrl = F2M_BASE + '/wp-json/wp/v2/' + ep + '?search=' + encodeURIComponent(cleanQuery) + '&per_page=10';
       try {
-        var res = await fetch(searchUrl, { headers: UA_HEADERS });
-        if (!res.ok) continue;
+        var res = await timedFetch(searchUrl, { headers: UA_HEADERS }, 7500);
+        if (!res) res = await timedFetch(searchUrl, { headers: UA_HEADERS }, 7500);
+        if (!res || !res.ok) continue;
         var posts = await res.json();
         if (!Array.isArray(posts) || posts.length === 0) continue;
 
@@ -336,28 +442,45 @@ function formatBytes(bytes) {
 async function fetchUrlSize(url) {
   var cacheKey = String(url || '').split('?')[0];
   var cached = SIZE_CACHE[cacheKey];
-  if (cached && (Date.now() - cached.ts) < CACHE_TTL_MS) {
-    return cached.size;
+  if (cached) {
+    var ttl = cached.size ? CACHE_TTL_MS : 20000;
+    if ((Date.now() - cached.ts) < ttl) return cached.size;
   }
 
   try {
-    var req = fetch(url, {
+    var headRes = await timedFetch(url, {
       method: 'HEAD',
       headers: { 'User-Agent': UA_HEADERS['User-Agent'] },
-    });
-    var res = typeof setTimeout === 'function'
-      ? await Promise.race([
-          req,
-          new Promise(function (resolve) { setTimeout(function () { resolve(null); }, 2000); }),
-        ])
-      : await req;
+    }, 2200);
 
-    if (res && res.ok && res.headers && typeof res.headers.get === 'function') {
-      var len = parseInt(res.headers.get('content-length') || '0', 10);
-      if (len > 100000) {
-        var formatted = formatBytes(len);
+    if (headRes && headRes.ok && headRes.headers && typeof headRes.headers.get === 'function') {
+      var headLen = parseInt(headRes.headers.get('content-length') || '0', 10);
+      if (headLen > 100000) {
+        var formatted = formatBytes(headLen);
         SIZE_CACHE[cacheKey] = { ts: Date.now(), size: formatted };
         return formatted;
+      }
+    }
+
+    // Fallback: partial Range GET only if server replied (e.g. 405/200 without Content-Length), not on 503 or timeout
+    if (headRes && headRes.status !== 503 && headRes.status !== 403) {
+      var rangeRes = await timedFetch(url, {
+        method: 'GET',
+        headers: {
+          'User-Agent': UA_HEADERS['User-Agent'],
+          Range: 'bytes=0-0',
+        },
+      }, 2200);
+
+      if (rangeRes && rangeRes.ok && rangeRes.headers && typeof rangeRes.headers.get === 'function') {
+        var cr = rangeRes.headers.get('content-range') || '';
+        var m = cr.match(/\/(\d+)$/);
+        var total = m ? parseInt(m[1], 10) : parseInt(rangeRes.headers.get('content-length') || '0', 10);
+        if (total > 100000) {
+          var fmt2 = formatBytes(total);
+          SIZE_CACHE[cacheKey] = { ts: Date.now(), size: fmt2 };
+          return fmt2;
+        }
       }
     }
   } catch (e) {}
@@ -403,15 +526,21 @@ async function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum) {
               var ep = row.episodes[epIdx];
               var fromUrl = parseSeasonEpisodeFromUrl(ep.url);
               if (fromUrl) {
-                if (fromUrl.season === tS && fromUrl.episode === tE) addEntry(sBoxes[bIdx], row, ep.url);
+                if (fromUrl.season === tS && tE >= fromUrl.epStart && tE <= fromUrl.epEnd) {
+                  addEntry(sBoxes[bIdx], row, ep.url);
+                }
               } else if (detSeason === tS) {
-                var epNum = parseEpisodeNumberFromLabel(ep.label);
-                if (epNum === tE) addEntry(sBoxes[bIdx], row, ep.url);
+                var epRange = parseEpisodeRangeFromLabel(ep.label);
+                if (epRange && tE >= epRange.start && tE <= epRange.end) {
+                  addEntry(sBoxes[bIdx], row, ep.url);
+                }
               }
             }
           } else if (row.url && detSeason === tS) {
             var uInfo = parseSeasonEpisodeFromUrl(row.url);
-            if (!uInfo || (uInfo.season === tS && uInfo.episode === tE)) addEntry(sBoxes[bIdx], row, row.url);
+            if (!uInfo || (uInfo.season === tS && tE >= uInfo.epStart && tE <= uInfo.epEnd)) {
+              addEntry(sBoxes[bIdx], row, row.url);
+            }
           }
         }
       }
@@ -427,9 +556,14 @@ async function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum) {
               var fEp = fRow.episodes[fe];
               var fUrlInfo = parseSeasonEpisodeFromUrl(fEp.url);
               if (fUrlInfo) {
-                if (fUrlInfo.season === tS && fUrlInfo.episode === tE) addEntry(flatBoxes[fb], fRow, fEp.url);
-              } else if (tS === 1 && parseEpisodeNumberFromLabel(fEp.label) === tE) {
-                addEntry(flatBoxes[fb], fRow, fEp.url);
+                if (fUrlInfo.season === tS && tE >= fUrlInfo.epStart && tE <= fUrlInfo.epEnd) {
+                  addEntry(flatBoxes[fb], fRow, fEp.url);
+                }
+              } else if (tS === 1) {
+                var fRange = parseEpisodeRangeFromLabel(fEp.label);
+                if (fRange && tE >= fRange.start && tE <= fRange.end) {
+                  addEntry(flatBoxes[fb], fRow, fEp.url);
+                }
               }
             }
           }
@@ -459,20 +593,20 @@ async function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum) {
     var encoder = (item.encoder || '').trim();
     var showEncoder = encoder && encoder !== 'نامشخص' && encoder.toLowerCase() !== 'unknown' && encoder.toLowerCase() !== 'film2media';
 
-    var detailParts = [qualityTag];
-    if (codec) detailParts.push(codec);
-    if (showEncoder) detailParts.push(encoder);
-    if (fileSize) detailParts.push(fileSize);
-    detailParts.push(ext);
-    var detailLine = detailParts.join(' • ');
+    var techParts = [qualityTag + (codec ? ' ' + codec : '')];
+    if (showEncoder) techParts.push(encoder);
+    if (fileSize) techParts.push(fileSize);
+    techParts.push(ext);
+    var techLine = techParts.join(' • ');
+    var displayName = boxLabel + ' (F2M)  |  \u200E' + techLine;
 
     raw.push({
       _boxRank: BOX_RANK[box.type] !== undefined ? BOX_RANK[box.type] : 9,
       _qRank: QUALITY_RANK[qualityTag] !== undefined ? QUALITY_RANK[qualityTag] : 0,
       stream: {
-        name: 'Film2Media • ' + boxLabel + ' • ' + detailLine,
-        title: detailLine,
-        description: detailLine,
+        name: displayName,
+        title: techLine,
+        description: techLine,
         url: url,
         quality: qualityTag,
         size: fileSize || undefined,
@@ -507,8 +641,9 @@ async function getStreams(tmdbId, mediaType, season, episode) {
     } else {
       var post = await findMatchingF2mPost(meta.titles, meta.year, isTv);
       if (!post || !post.link) return [];
-      var pageRes = await fetch(post.link, { headers: UA_HEADERS });
-      if (!pageRes.ok) return [];
+      var pageRes = await timedFetch(post.link, { headers: UA_HEADERS }, 11000);
+      if (!pageRes) pageRes = await timedFetch(post.link, { headers: UA_HEADERS }, 11000);
+      if (!pageRes || !pageRes.ok) return [];
       var html = await pageRes.text();
       parsed = parsePostHtml(html, isTv ? 'tv' : 'movie');
       PAGE_CACHE[cacheKey] = { ts: Date.now(), parsed: parsed };

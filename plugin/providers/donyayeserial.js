@@ -8,6 +8,7 @@ var DEFAULT_DS_DATA_BASE =
   'https://raw.githubusercontent.com/sharifidanial2006/Film2Media-Nuvio/main/plugin/data/ds';
 var TMDB_BASE = 'https://api.themoviedb.org/3';
 var TMDB_KEY = '439c478a771f35c05022f9feabcca01c';
+var WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
 var SHARD_COUNT = 64;
 
 var UA_HEADERS = {
@@ -16,9 +17,36 @@ var UA_HEADERS = {
   Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
 };
 
+var IMDB_CACHE = {};
 var SHARD_CACHE = {};
 var FOLDER_CACHE = {};
 var CACHE_TTL_MS = 10 * 60 * 1000;
+var IMDB_CACHE_TTL_MS = 60 * 60 * 1000;
+
+function timedFetch(url, options, timeoutMs) {
+  var opts = options || {};
+  var timer = null;
+  var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  if (controller && !opts.signal) {
+    opts = Object.assign({}, opts, { signal: controller.signal });
+  }
+  var req = fetch(url, opts).catch(function () { return null; });
+  if (typeof setTimeout !== 'function') return req;
+  return Promise.race([
+    req,
+    new Promise(function (resolve) {
+      timer = setTimeout(function () {
+        if (controller) {
+          try { controller.abort(); } catch (e) {}
+        }
+        resolve(null);
+      }, timeoutMs || 6000);
+    }),
+  ]).then(function (res) {
+    if (timer) clearTimeout(timer);
+    return res;
+  });
+}
 
 function getDataBase() {
   if (typeof globalThis !== 'undefined' && globalThis.__DS_DATA_BASE__) {
@@ -57,7 +85,7 @@ function detectQualityTag(q) {
 
 function formatQualityPretty(q) {
   return String(q || '')
-    .replace(/\./g, ' • ')
+    .replace(/\./g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -74,6 +102,28 @@ function getExt(url) {
   return m ? m[1].toUpperCase() : 'MKV';
 }
 
+async function resolveImdbFromWikidata(tmdbId, isTv) {
+  try {
+    var prop = isTv ? 'P4983' : 'P4947';
+    var sUrl = WIKIDATA_API + '?action=query&list=search&srsearch=haswbstatement:' + prop + '=' + encodeURIComponent(tmdbId) + '&format=json&origin=*';
+    var sRes = await timedFetch(sUrl, { headers: { 'User-Agent': UA_HEADERS['User-Agent'] } }, 4500);
+    if (!sRes || !sRes.ok) return null;
+    var sData = await sRes.json();
+    var qid = sData && sData.query && sData.query.search && sData.query.search[0] && sData.query.search[0].title;
+    if (!qid) return null;
+
+    var eUrl = WIKIDATA_API + '?action=wbgetentities&ids=' + encodeURIComponent(qid) + '&props=claims&format=json&origin=*';
+    var eRes = await timedFetch(eUrl, { headers: { 'User-Agent': UA_HEADERS['User-Agent'] } }, 4500);
+    if (!eRes || !eRes.ok) return null;
+    var eData = await eRes.json();
+    var ent = eData && eData.entities && eData.entities[qid];
+    var imdb = ent && ent.claims && ent.claims.P345 && ent.claims.P345[0] && ent.claims.P345[0].mainsnak && ent.claims.P345[0].mainsnak.datavalue && ent.claims.P345[0].mainsnak.datavalue.value;
+    return imdb || null;
+  } catch (e) {
+    return null;
+  }
+}
+
 async function resolveImdbId(tmdbOrImdbId, mediaType) {
   var idStr = String(tmdbOrImdbId || '').trim();
   if (!idStr) return null;
@@ -81,15 +131,43 @@ async function resolveImdbId(tmdbOrImdbId, mediaType) {
 
   var isTv = mediaType === 'tv' || mediaType === 'series';
   var tType = isTv ? 'tv' : 'movie';
-  try {
-    var url = TMDB_BASE + '/' + tType + '/' + encodeURIComponent(idStr) + '/external_ids?api_key=' + TMDB_KEY;
-    var res = await fetch(url);
-    if (!res.ok) return null;
-    var d = await res.json();
-    return d && d.imdb_id ? d.imdb_id : null;
-  } catch (e) {
-    return null;
+  var cacheKey = tType + ':' + idStr;
+  var cached = IMDB_CACHE[cacheKey];
+  if (cached && (Date.now() - cached.ts) < IMDB_CACHE_TTL_MS) {
+    return cached.imdb;
   }
+
+  var fromTmdb = timedFetch(
+    TMDB_BASE + '/' + tType + '/' + encodeURIComponent(idStr) + '/external_ids?api_key=' + TMDB_KEY,
+    {},
+    6000
+  )
+    .then(function (res) { return (res && res.ok) ? res.json() : null; })
+    .then(function (d) { return (d && d.imdb_id) ? d.imdb_id : null; })
+    .catch(function () { return null; });
+
+  var fromWikidata = resolveImdbFromWikidata(idStr, isTv);
+
+  var imdbId = await new Promise(function (resolve) {
+    var settled = false;
+    var pending = 2;
+    function done(val) {
+      pending--;
+      if (!settled && val) {
+        settled = true;
+        resolve(val);
+      } else if (!settled && pending <= 0) {
+        resolve(null);
+      }
+    }
+    fromTmdb.then(done);
+    fromWikidata.then(done);
+  });
+
+  if (imdbId) {
+    IMDB_CACHE[cacheKey] = { ts: Date.now(), imdb: imdbId };
+  }
+  return imdbId;
 }
 
 async function loadShard(shardKey) {
@@ -98,8 +176,8 @@ async function loadShard(shardKey) {
     return cached.data;
   }
   var url = getDataBase() + '/' + shardKey + '.json';
-  var res = await fetch(url);
-  if (!res.ok) return null;
+  var res = await timedFetch(url, {}, 5000);
+  if (!res || !res.ok) return null;
   var data = await res.json();
   SHARD_CACHE[shardKey] = { ts: Date.now(), data: data };
   return data;
@@ -117,12 +195,19 @@ function resolveHref(folderUrl, href) {
 }
 
 function matchesSeasonEpisode(filename, season, episode) {
-  var clean = decodeURIComponent(String(filename || ''));
+  var clean = decodeURIComponent(String(filename || '')).split('?')[0];
   var s = parseInt(season, 10);
   var e = parseInt(episode, 10);
 
-  var seRe = new RegExp('(?:^|[^0-9a-z])S0*' + s + 'E0*' + e + '(?:[^0-9]|$)', 'i');
-  if (seRe.test(clean)) return true;
+  // Support single (S01E01) and multi-episode (S01E01E03, S01E01-E03) filenames
+  var multiRe = new RegExp('(?:^|[^0-9a-z])S0*' + s + 'E(\\d{1,3})(?:-?E?(\\d{1,3}))?(?:[^0-9]|$)', 'i');
+  var mm = clean.match(multiRe);
+  if (mm) {
+    var start = parseInt(mm[1], 10);
+    var end = mm[2] ? parseInt(mm[2], 10) : start;
+    if (end < start || end - start > 10) end = start;
+    if (e >= start && e <= end) return true;
+  }
 
   var xRe = new RegExp('(?:^|[^0-9])' + s + 'x0*' + e + '(?:[^0-9]|$)', 'i');
   if (xRe.test(clean)) return true;
@@ -144,8 +229,8 @@ async function fetchFolderEpisodeUrl(folderUrl, season, episode) {
     html = cached.html;
   } else {
     try {
-      var res = await fetch(normFolder, { headers: UA_HEADERS });
-      if (!res.ok) return null;
+      var res = await timedFetch(normFolder, { headers: UA_HEADERS }, 5000);
+      if (!res || !res.ok) return null;
       html = await res.text();
       if (!html || html.indexOf('لطفا از آی پی داخلی') !== -1) return null;
       FOLDER_CACHE[normFolder] = { ts: Date.now(), html: html };
@@ -201,19 +286,20 @@ async function getStreams(tmdbId, mediaType, season, episode) {
 
           var qTag = detectQualityTag(quality);
           var ext = getExt(fileUrl);
-          var parts = [vLabel, formatQualityPretty(quality) || qTag];
+          var parts = [formatQualityPretty(quality) || qTag];
           if (release) parts.push(release);
           if (size) parts.push(size);
           parts.push(ext);
-          var detailLine = parts.join(' • ');
+          var techLine = parts.join(' • ');
+          var displayName = vLabel + ' (DS)  |  \u200E' + techLine;
 
           raw.push({
             _vRank: vRank,
             _qRank: QUALITY_RANK[qTag] !== undefined ? QUALITY_RANK[qTag] : 0,
             stream: {
-              name: 'DonyayeSerial • ' + detailLine,
-              title: detailLine,
-              description: detailLine,
+              name: displayName,
+              title: techLine,
+              description: techLine,
               url: fileUrl,
               quality: qTag,
               size: size || undefined,
@@ -245,18 +331,19 @@ async function getStreams(tmdbId, mediaType, season, episode) {
                 var ext = getExt(epUrl);
                 var vLabel = getVersionLabel(vKeyInner);
 
-                var parts = [vLabel, formatQualityPretty(quality) || qTag];
+                var parts = [formatQualityPretty(quality) || qTag];
                 if (sizeStr) parts.push('~' + sizeStr);
                 parts.push(ext);
-                var detailLine = parts.join(' • ');
+                var techLine = parts.join(' • ');
+                var displayName = vLabel + ' (DS)  |  \u200E' + techLine;
 
                 raw.push({
                   _vRank: getVersionRank(vKeyInner),
                   _qRank: QUALITY_RANK[qTag] !== undefined ? QUALITY_RANK[qTag] : 0,
                   stream: {
-                    name: 'DonyayeSerial • ' + detailLine,
-                    title: detailLine,
-                    description: detailLine,
+                    name: displayName,
+                    title: techLine,
+                    description: techLine,
                     url: epUrl,
                     quality: qTag,
                     size: sizeStr || undefined,
