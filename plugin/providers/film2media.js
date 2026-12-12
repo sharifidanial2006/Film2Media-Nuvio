@@ -16,6 +16,7 @@ var UA_HEADERS = {
 };
 
 var PAGE_CACHE = {};
+var SIZE_CACHE = {};
 var CACHE_TTL_MS = 10 * 60 * 1000;
 
 var PERSIAN_ORDINALS = [
@@ -156,6 +157,9 @@ function parseDownloadLists(fragment) {
       var quality = decodeHtml(qMatch ? qMatch[1] : '');
       var encMatch = li.match(/انکودر\s*:\s*<\/span>([^<]+)/i);
       var encoder = decodeHtml(encMatch ? encMatch[1] : '') || 'نامشخص';
+      var sizeMatch = li.match(/(?:میانگین\s*)?حجم\s*:\s*<\/span>([^<]+)/i);
+      var rawSize = decodeHtml(sizeMatch ? sizeMatch[1] : '').replace(/[—–\-]/g, '').trim();
+      var htmlSize = /\d/.test(rawSize) ? rawSize : '';
 
       if (li.indexOf('series-downloaditems') !== -1) {
         var episodes = [];
@@ -169,7 +173,7 @@ function parseDownloadLists(fragment) {
           }
         }
         if (episodes.length > 0) {
-          items.push({ quality: quality || 'نامشخص', encoder: encoder, isSeriesRow: true, episodes: episodes });
+          items.push({ quality: quality || 'نامشخص', encoder: encoder, size: htmlSize, isSeriesRow: true, episodes: episodes });
         }
       } else {
         var dlMatch =
@@ -179,7 +183,7 @@ function parseDownloadLists(fragment) {
           var dlUrl = decodeHtml(dlMatch[1]);
           var isAudio = /\.mka(\?|$)/i.test(dlUrl) || quality.indexOf('صوت') !== -1;
           if (!isAudio) {
-            items.push({ quality: quality || 'نامشخص', encoder: encoder, url: dlUrl });
+            items.push({ quality: quality || 'نامشخص', encoder: encoder, size: htmlSize, url: dlUrl });
           }
         }
       }
@@ -322,44 +326,56 @@ async function findMatchingF2mPost(titles, year, isTv) {
   return null;
 }
 
-function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum) {
+function formatBytes(bytes) {
+  var b = Number(bytes) || 0;
+  if (b <= 0) return '';
+  if (b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB';
+  return Math.round(b / 1048576) + ' MB';
+}
+
+async function fetchUrlSize(url) {
+  var cacheKey = String(url || '').split('?')[0];
+  var cached = SIZE_CACHE[cacheKey];
+  if (cached && (Date.now() - cached.ts) < CACHE_TTL_MS) {
+    return cached.size;
+  }
+
+  try {
+    var req = fetch(url, {
+      method: 'HEAD',
+      headers: { 'User-Agent': UA_HEADERS['User-Agent'] },
+    });
+    var res = typeof setTimeout === 'function'
+      ? await Promise.race([
+          req,
+          new Promise(function (resolve) { setTimeout(function () { resolve(null); }, 2000); }),
+        ])
+      : await req;
+
+    if (res && res.ok && res.headers && typeof res.headers.get === 'function') {
+      var len = parseInt(res.headers.get('content-length') || '0', 10);
+      if (len > 100000) {
+        var formatted = formatBytes(len);
+        SIZE_CACHE[cacheKey] = { ts: Date.now(), size: formatted };
+        return formatted;
+      }
+    }
+  } catch (e) {}
+
+  SIZE_CACHE[cacheKey] = { ts: Date.now(), size: '' };
+  return '';
+}
+
+async function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum) {
   var QUALITY_RANK = { '2160p': 5, '1080p': 4, '720p': 3, '480p': 2, '360p': 1, HD: 0 };
   var BOX_RANK = { dub: 0, sub: 1, orig: 2 };
   var seen = {};
-  var raw = [];
+  var candidates = [];
 
   function addEntry(box, item, url) {
     if (!url || seen[url]) return;
     seen[url] = true;
-    var qualityTag = detectQualityTag(item.quality, url);
-    var codec = detectCodecTags(item.quality, url);
-    var extMatch = url.split('?')[0].match(/\.(mkv|mp4|avi)$/i);
-    var ext = extMatch ? extMatch[1].toUpperCase() : 'MKV';
-    var boxLabel = getBoxLabel(box.type);
-    var encoder = (item.encoder || '').trim();
-    var showEncoder = encoder && encoder !== 'نامشخص' && encoder.toLowerCase() !== 'unknown' && encoder.toLowerCase() !== 'film2media';
-
-    var detailParts = [qualityTag];
-    if (codec) detailParts.push(codec);
-    if (showEncoder) detailParts.push(encoder);
-    detailParts.push(ext);
-    var detailLine = detailParts.join(' • ');
-
-    raw.push({
-      _boxRank: BOX_RANK[box.type] !== undefined ? BOX_RANK[box.type] : 9,
-      _qRank: QUALITY_RANK[qualityTag] !== undefined ? QUALITY_RANK[qualityTag] : 0,
-      stream: {
-        name: 'Film2Media • ' + boxLabel + ' • ' + detailLine,
-        title: detailLine,
-        description: detailLine,
-        url: url,
-        quality: qualityTag,
-        headers: {
-          'User-Agent': UA_HEADERS['User-Agent'],
-        },
-        provider: 'film2media',
-      },
-    });
+    candidates.push({ box: box, item: item, url: url });
   }
 
   if (!isTv || seasonNum === null || episodeNum === null) {
@@ -400,7 +416,7 @@ function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum) {
         }
       }
     }
-    if (raw.length === 0) {
+    if (candidates.length === 0) {
       var flatBoxes = parsed.boxes || [];
       for (var fb = 0; fb < flatBoxes.length; fb++) {
         var fbItems = flatBoxes[fb].items || [];
@@ -420,6 +436,52 @@ function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum) {
         }
       }
     }
+  }
+
+  var sizes = await Promise.all(
+    candidates.map(function (c) {
+      return c.item.size ? Promise.resolve(c.item.size) : fetchUrlSize(c.url);
+    })
+  );
+
+  var raw = [];
+  for (var k = 0; k < candidates.length; k++) {
+    var box = candidates[k].box;
+    var item = candidates[k].item;
+    var url = candidates[k].url;
+    var fileSize = sizes[k] || '';
+
+    var qualityTag = detectQualityTag(item.quality, url);
+    var codec = detectCodecTags(item.quality, url);
+    var extMatch = url.split('?')[0].match(/\.(mkv|mp4|avi)$/i);
+    var ext = extMatch ? extMatch[1].toUpperCase() : 'MKV';
+    var boxLabel = getBoxLabel(box.type);
+    var encoder = (item.encoder || '').trim();
+    var showEncoder = encoder && encoder !== 'نامشخص' && encoder.toLowerCase() !== 'unknown' && encoder.toLowerCase() !== 'film2media';
+
+    var detailParts = [qualityTag];
+    if (codec) detailParts.push(codec);
+    if (showEncoder) detailParts.push(encoder);
+    if (fileSize) detailParts.push(fileSize);
+    detailParts.push(ext);
+    var detailLine = detailParts.join(' • ');
+
+    raw.push({
+      _boxRank: BOX_RANK[box.type] !== undefined ? BOX_RANK[box.type] : 9,
+      _qRank: QUALITY_RANK[qualityTag] !== undefined ? QUALITY_RANK[qualityTag] : 0,
+      stream: {
+        name: 'Film2Media • ' + boxLabel + ' • ' + detailLine,
+        title: detailLine,
+        description: detailLine,
+        url: url,
+        quality: qualityTag,
+        size: fileSize || undefined,
+        headers: {
+          'User-Agent': UA_HEADERS['User-Agent'],
+        },
+        provider: 'film2media',
+      },
+    });
   }
 
   raw.sort(function (a, b) {
@@ -452,7 +514,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
       PAGE_CACHE[cacheKey] = { ts: Date.now(), parsed: parsed };
     }
 
-    return formatNuvioStreams(
+    return await formatNuvioStreams(
       parsed,
       isTv,
       season !== undefined && season !== null ? season : null,
