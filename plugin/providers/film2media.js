@@ -107,11 +107,19 @@ function detectCodecTags(qualityText, url) {
   if (/x265|hevc/i.test(combined)) tags.push('x265');
   else if (/x264/i.test(combined)) tags.push('x264');
   if (/10bit/i.test(combined)) tags.push('10bit');
-  if (/bluray/i.test(combined)) tags.push('BluRay');
-  else if (/web-?dl/i.test(combined)) tags.push('WEB-DL');
-  else if (/webrip/i.test(combined)) tags.push('WEBRip');
-  else if (/hdrip/i.test(combined)) tags.push('HDRip');
-  else if (/hdtv/i.test(combined)) tags.push('HDTV');
+
+  var urlSource = String(url || '').split('?')[0];
+  if (/bluray/i.test(urlSource)) tags.push('BluRay');
+  else if (/web-?dl/i.test(urlSource)) tags.push('WEB-DL');
+  else if (/webrip/i.test(urlSource)) tags.push('WEBRip');
+  else if (/hdrip/i.test(urlSource)) tags.push('HDRip');
+  else if (/hdtv/i.test(urlSource)) tags.push('HDTV');
+  else if (/bluray/i.test(qualityText || '')) tags.push('BluRay');
+  else if (/web-?dl/i.test(qualityText || '')) tags.push('WEB-DL');
+  else if (/webrip/i.test(qualityText || '')) tags.push('WEBRip');
+  else if (/hdrip/i.test(qualityText || '')) tags.push('HDRip');
+  else if (/hdtv/i.test(qualityText || '')) tags.push('HDTV');
+
   return tags.join(' • ');
 }
 
@@ -328,13 +336,22 @@ function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum) {
     var extMatch = url.split('?')[0].match(/\.(mkv|mp4|avi)$/i);
     var ext = extMatch ? extMatch[1].toUpperCase() : 'MKV';
     var boxLabel = getBoxLabel(box.type);
+    var encoder = (item.encoder || '').trim();
+    var showEncoder = encoder && encoder !== 'نامشخص' && encoder.toLowerCase() !== 'unknown' && encoder.toLowerCase() !== 'film2media';
+
+    var detailParts = [qualityTag];
+    if (codec) detailParts.push(codec);
+    if (showEncoder) detailParts.push(encoder);
+    detailParts.push(ext);
+    var detailLine = detailParts.join(' • ');
 
     raw.push({
       _boxRank: BOX_RANK[box.type] !== undefined ? BOX_RANK[box.type] : 9,
       _qRank: QUALITY_RANK[qualityTag] !== undefined ? QUALITY_RANK[qualityTag] : 0,
       stream: {
-        name: 'Film2Media • ' + boxLabel,
-        title: qualityTag + (codec ? ' • ' + codec : '') + ' | ' + (item.encoder || 'نامشخص') + ' | ' + ext,
+        name: 'Film2Media • ' + boxLabel + ' • ' + detailLine,
+        title: detailLine,
+        description: detailLine,
         url: url,
         quality: qualityTag,
         headers: {
