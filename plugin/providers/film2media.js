@@ -32,15 +32,21 @@ var PERSIAN_ORDINALS = [
   ['اول', 1], ['یکم', 1],
 ];
 
+function isTvQuickJsRuntime() {
+  return (typeof __native_fetch === 'function') || (typeof setTimeout !== 'function');
+}
+
 function timedFetch(url, options, timeoutMs) {
   var opts = options || {};
+  if (typeof setTimeout !== 'function') {
+    return fetch(url, opts).catch(function () { return null; });
+  }
   var timer = null;
   var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
   if (controller && !opts.signal) {
     opts = Object.assign({}, opts, { signal: controller.signal });
   }
   var req = fetch(url, opts).catch(function () { return null; });
-  if (typeof setTimeout !== 'function') return req;
   return Promise.race([
     req,
     new Promise(function (resolve) {
@@ -356,43 +362,53 @@ async function resolveMeta(tmdbOrImdbId, mediaType) {
   var tType = isTv ? 'tv' : 'movie';
   var tmdbUrl = TMDB_BASE + '/' + tType + '/' + encodeURIComponent(idStr) + '?api_key=' + TMDB_KEY;
 
-  var fromTmdb = timedFetch(tmdbUrl, {}, 8000)
-    .then(function (res) { return (res && res.ok) ? res.json() : null; })
-    .then(function (d) {
-      if (!d || (!d.title && !d.name)) return null;
-      var titles = [];
-      if (d.title) titles.push(d.title);
-      if (d.name) titles.push(d.name);
-      if (d.original_title && /^[A-Za-z0-9\s:.'’!&+\-–—/]+$/.test(d.original_title) && titles.indexOf(d.original_title) === -1) {
-        titles.push(d.original_title);
-      }
-      if (d.original_name && /^[A-Za-z0-9\s:.'’!&+\-–—/]+$/.test(d.original_name) && titles.indexOf(d.original_name) === -1) {
-        titles.push(d.original_name);
-      }
-      var dateStr = d.release_date || d.first_air_date || '';
-      var year = dateStr ? dateStr.split('-')[0] : '';
-      return titles.length ? { titles: titles, year: year } : null;
-    })
-    .catch(function () { return null; });
+  function fetchTmdbMeta() {
+    return timedFetch(tmdbUrl, {}, 8000)
+      .then(function (res) { return (res && res.ok) ? res.json() : null; })
+      .then(function (d) {
+        if (!d || (!d.title && !d.name)) return null;
+        var titles = [];
+        if (d.title) titles.push(d.title);
+        if (d.name) titles.push(d.name);
+        if (d.original_title && /^[A-Za-z0-9\s:.'’!&+\-–—/]+$/.test(d.original_title) && titles.indexOf(d.original_title) === -1) {
+          titles.push(d.original_title);
+        }
+        if (d.original_name && /^[A-Za-z0-9\s:.'’!&+\-–—/]+$/.test(d.original_name) && titles.indexOf(d.original_name) === -1) {
+          titles.push(d.original_name);
+        }
+        var dateStr = d.release_date || d.first_air_date || '';
+        var year = dateStr ? dateStr.split('-')[0] : '';
+        return titles.length ? { titles: titles, year: year } : null;
+      })
+      .catch(function () { return null; });
+  }
 
-  var fromWikidata = resolveFromWikidata(idStr, isTv);
-
-  // Run TMDB and Wikidata in parallel; prefer whichever resolves with titles first
-  var result = await new Promise(function (resolve) {
-    var settled = false;
-    var pending = 2;
-    function done(val) {
-      pending--;
-      if (!settled && val && val.titles && val.titles.length > 0) {
-        settled = true;
-        resolve(val);
-      } else if (!settled && pending <= 0) {
-        resolve(null);
-      }
+  var result = null;
+  if (isTvQuickJsRuntime()) {
+    // NuvioTV uses synchronous blocking native fetch without setTimeout; try Wikidata first to avoid 30s TMDB hangs
+    result = await resolveFromWikidata(idStr, isTv);
+    if (!result || !result.titles || result.titles.length === 0) {
+      result = await fetchTmdbMeta();
     }
-    fromTmdb.then(done);
-    fromWikidata.then(done);
-  });
+  } else {
+    var fromTmdb = fetchTmdbMeta();
+    var fromWikidata = resolveFromWikidata(idStr, isTv);
+    result = await new Promise(function (resolve) {
+      var settled = false;
+      var pending = 2;
+      function done(val) {
+        pending--;
+        if (!settled && val && val.titles && val.titles.length > 0) {
+          settled = true;
+          resolve(val);
+        } else if (!settled && pending <= 0) {
+          resolve(null);
+        }
+      }
+      fromTmdb.then(done);
+      fromWikidata.then(done);
+    });
+  }
 
   if (result && result.titles && result.titles.length > 0) {
     META_CACHE[cacheKey] = { ts: Date.now(), data: result };
@@ -553,11 +569,12 @@ async function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum, startTime
     }
   }
 
+  var skipSizeProbe = isTvQuickJsRuntime();
   var remainingBudget = 5500 - (Date.now() - (startTime || Date.now()));
   var sizes = await Promise.all(
     candidates.map(function (c) {
       if (c.item.size) return Promise.resolve(c.item.size);
-      if (remainingBudget < 400) return Promise.resolve('');
+      if (skipSizeProbe || remainingBudget < 400) return Promise.resolve('');
       return fetchUrlSize(c.url, remainingBudget);
     })
   );

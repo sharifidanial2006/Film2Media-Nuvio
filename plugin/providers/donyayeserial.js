@@ -23,15 +23,21 @@ var FOLDER_CACHE = {};
 var CACHE_TTL_MS = 10 * 60 * 1000;
 var IMDB_CACHE_TTL_MS = 60 * 60 * 1000;
 
+function isTvQuickJsRuntime() {
+  return (typeof __native_fetch === 'function') || (typeof setTimeout !== 'function');
+}
+
 function timedFetch(url, options, timeoutMs) {
   var opts = options || {};
+  if (typeof setTimeout !== 'function') {
+    return fetch(url, opts).catch(function () { return null; });
+  }
   var timer = null;
   var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
   if (controller && !opts.signal) {
     opts = Object.assign({}, opts, { signal: controller.signal });
   }
   var req = fetch(url, opts).catch(function () { return null; });
-  if (typeof setTimeout !== 'function') return req;
   return Promise.race([
     req,
     new Promise(function (resolve) {
@@ -137,32 +143,42 @@ async function resolveImdbId(tmdbOrImdbId, mediaType) {
     return cached.imdb;
   }
 
-  var fromTmdb = timedFetch(
-    TMDB_BASE + '/' + tType + '/' + encodeURIComponent(idStr) + '/external_ids?api_key=' + TMDB_KEY,
-    {},
-    6000
-  )
-    .then(function (res) { return (res && res.ok) ? res.json() : null; })
-    .then(function (d) { return (d && d.imdb_id) ? d.imdb_id : null; })
-    .catch(function () { return null; });
+  function fetchTmdbImdb() {
+    return timedFetch(
+      TMDB_BASE + '/' + tType + '/' + encodeURIComponent(idStr) + '/external_ids?api_key=' + TMDB_KEY,
+      {},
+      6000
+    )
+      .then(function (res) { return (res && res.ok) ? res.json() : null; })
+      .then(function (d) { return (d && d.imdb_id) ? d.imdb_id : null; })
+      .catch(function () { return null; });
+  }
 
-  var fromWikidata = resolveImdbFromWikidata(idStr, isTv);
-
-  var imdbId = await new Promise(function (resolve) {
-    var settled = false;
-    var pending = 2;
-    function done(val) {
-      pending--;
-      if (!settled && val) {
-        settled = true;
-        resolve(val);
-      } else if (!settled && pending <= 0) {
-        resolve(null);
-      }
+  var imdbId = null;
+  if (isTvQuickJsRuntime()) {
+    imdbId = await resolveImdbFromWikidata(idStr, isTv);
+    if (!imdbId) {
+      imdbId = await fetchTmdbImdb();
     }
-    fromTmdb.then(done);
-    fromWikidata.then(done);
-  });
+  } else {
+    var fromTmdb = fetchTmdbImdb();
+    var fromWikidata = resolveImdbFromWikidata(idStr, isTv);
+    imdbId = await new Promise(function (resolve) {
+      var settled = false;
+      var pending = 2;
+      function done(val) {
+        pending--;
+        if (!settled && val) {
+          settled = true;
+          resolve(val);
+        } else if (!settled && pending <= 0) {
+          resolve(null);
+        }
+      }
+      fromTmdb.then(done);
+      fromWikidata.then(done);
+    });
+  }
 
   if (imdbId) {
     IMDB_CACHE[cacheKey] = { ts: Date.now(), imdb: imdbId };
