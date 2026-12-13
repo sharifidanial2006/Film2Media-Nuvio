@@ -3,11 +3,20 @@
  * Supports Movies and TV Series (Persian Dubbed, Hardsub, and Original).
  */
 
-var F2M_BASE = 'https://www.myf2ms.top';
+var F2M_BASES = ['https://www.myf2ms.top', 'https://www.f2mc.top'];
 var TMDB_BASE = 'https://api.themoviedb.org/3';
-var TMDB_KEY = '439c478a771f35c05022f9feabcca01c';
+var FALLBACK_TMDB_KEY = '439c478a771f35c05022f9feabcca01c';
 var CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
 var WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
+var WIKIDATA_HEADERS = {
+  'User-Agent': 'NuvioPlugin/1.4 (Film2Media)',
+  'Api-User-Agent': 'NuvioPlugin/1.4',
+};
+
+function getTmdbKey() {
+  if (typeof TMDB_API_KEY !== 'undefined' && TMDB_API_KEY) return TMDB_API_KEY;
+  return FALLBACK_TMDB_KEY;
+}
 
 var UA_HEADERS = {
   'User-Agent':
@@ -178,7 +187,7 @@ function extractEnglishTitleAndYear(wpTitle, slug) {
   var decoded = toEnglishDigits(decodeHtml(wpTitle));
   var yearMatch = decoded.match(/\b(19\d{2}|20\d{2})\b/) || String(slug || '').match(/\b(19\d{2}|20\d{2})\b/);
   var year = yearMatch ? yearMatch[1] : '';
-  var latinMatches = decoded.match(/[A-Za-z0-9][A-Za-z0-9\s:.'’!&+\-–—/]{1,}/g) || [];
+  var latinMatches = decoded.match(/[A-Za-z0-9][A-Za-z0-9\s:.'’!&+\-–—\/]{1,}/g) || [];
   var best = '';
   for (var i = 0; i < latinMatches.length; i++) {
     var cand = latinMatches[i].replace(/\b(19\d{2}|20\d{2})\b/g, '').replace(/\s+/g, ' ').trim();
@@ -308,14 +317,14 @@ async function resolveFromWikidata(tmdbId, isTv) {
   try {
     var prop = isTv ? 'P4983' : 'P4947';
     var sUrl = WIKIDATA_API + '?action=query&list=search&srsearch=haswbstatement:' + prop + '=' + encodeURIComponent(tmdbId) + '&format=json&origin=*';
-    var sRes = await timedFetch(sUrl, { headers: { 'User-Agent': UA_HEADERS['User-Agent'] } }, 6000);
+    var sRes = await timedFetch(sUrl, { headers: WIKIDATA_HEADERS }, 6000);
     if (!sRes || !sRes.ok) return null;
     var sData = await sRes.json();
     var qid = sData && sData.query && sData.query.search && sData.query.search[0] && sData.query.search[0].title;
     if (!qid) return null;
 
     var eUrl = WIKIDATA_API + '?action=wbgetentities&ids=' + encodeURIComponent(qid) + '&props=labels|claims&languages=en&format=json&origin=*';
-    var eRes = await timedFetch(eUrl, { headers: { 'User-Agent': UA_HEADERS['User-Agent'] } }, 6000);
+    var eRes = await timedFetch(eUrl, { headers: WIKIDATA_HEADERS }, 6000);
     if (!eRes || !eRes.ok) return null;
     var eData = await eRes.json();
     var ent = eData && eData.entities && eData.entities[qid];
@@ -360,7 +369,7 @@ async function resolveMeta(tmdbOrImdbId, mediaType) {
   }
 
   var tType = isTv ? 'tv' : 'movie';
-  var tmdbUrl = TMDB_BASE + '/' + tType + '/' + encodeURIComponent(idStr) + '?api_key=' + TMDB_KEY;
+  var tmdbUrl = TMDB_BASE + '/' + tType + '/' + encodeURIComponent(idStr) + '?api_key=' + getTmdbKey();
 
   function fetchTmdbMeta() {
     return timedFetch(tmdbUrl, {}, 8000)
@@ -370,10 +379,10 @@ async function resolveMeta(tmdbOrImdbId, mediaType) {
         var titles = [];
         if (d.title) titles.push(d.title);
         if (d.name) titles.push(d.name);
-        if (d.original_title && /^[A-Za-z0-9\s:.'’!&+\-–—/]+$/.test(d.original_title) && titles.indexOf(d.original_title) === -1) {
+        if (d.original_title && /^[A-Za-z0-9\s:.'’!&+\-–—\/]+$/.test(d.original_title) && titles.indexOf(d.original_title) === -1) {
           titles.push(d.original_title);
         }
-        if (d.original_name && /^[A-Za-z0-9\s:.'’!&+\-–—/]+$/.test(d.original_name) && titles.indexOf(d.original_name) === -1) {
+        if (d.original_name && /^[A-Za-z0-9\s:.'’!&+\-–—\/]+$/.test(d.original_name) && titles.indexOf(d.original_name) === -1) {
           titles.push(d.original_name);
         }
         var dateStr = d.release_date || d.first_air_date || '';
@@ -420,30 +429,36 @@ async function resolveMeta(tmdbOrImdbId, mediaType) {
 
 async function findMatchingF2mPost(titles, year, isTv) {
   var endpoints = isTv ? ['series', 'posts'] : ['posts', 'series'];
-  for (var eIdx = 0; eIdx < endpoints.length; eIdx++) {
-    var ep = endpoints[eIdx];
-    for (var tIdx = 0; tIdx < Math.min(titles.length, 3); tIdx++) {
-      var cleanQuery = titles[tIdx].replace(/[:\-–—]/g, ' ').replace(/\s+/g, ' ').trim();
-      var searchUrl = F2M_BASE + '/wp-json/wp/v2/' + ep + '?search=' + encodeURIComponent(cleanQuery) + '&per_page=8&_fields=id,title,link,slug';
-      try {
-        var res = await timedFetch(searchUrl, { headers: UA_HEADERS }, 7500);
-        if (!res) res = await timedFetch(searchUrl, { headers: UA_HEADERS }, 7500);
-        if (!res || !res.ok) continue;
-        var posts = await res.json();
-        if (!Array.isArray(posts) || posts.length === 0) continue;
+  for (var bIdx = 0; bIdx < F2M_BASES.length; bIdx++) {
+    var base = F2M_BASES[bIdx];
+    var baseReachable = false;
+    for (var eIdx = 0; eIdx < endpoints.length; eIdx++) {
+      var ep = endpoints[eIdx];
+      for (var tIdx = 0; tIdx < Math.min(titles.length, 3); tIdx++) {
+        var cleanQuery = titles[tIdx].replace(/[:\-–—]/g, ' ').replace(/\s+/g, ' ').trim();
+        var searchUrl = base + '/wp-json/wp/v2/' + ep + '?search=' + encodeURIComponent(cleanQuery) + '&per_page=8&_fields=id,title,link,slug';
+        try {
+          var res = await timedFetch(searchUrl, { headers: UA_HEADERS }, 7000);
+          if (!res) continue;
+          if (res.ok) baseReachable = true;
+          else continue;
+          var posts = await res.json();
+          if (!Array.isArray(posts) || posts.length === 0) continue;
 
-        var bestPost = null;
-        var bestScore = -100;
-        for (var pIdx = 0; pIdx < posts.length; pIdx++) {
-          var s = scoreCandidatePost(posts[pIdx], titles, year);
-          if (s > bestScore) {
-            bestScore = s;
-            bestPost = posts[pIdx];
+          var bestPost = null;
+          var bestScore = -100;
+          for (var pIdx = 0; pIdx < posts.length; pIdx++) {
+            var s = scoreCandidatePost(posts[pIdx], titles, year);
+            if (s > bestScore) {
+              bestScore = s;
+              bestPost = posts[pIdx];
+            }
           }
-        }
-        if (bestPost && bestScore >= 4) return bestPost;
-      } catch (e) {}
+          if (bestPost && bestScore >= 4) return bestPost;
+        } catch (e) {}
+      }
     }
+    if (baseReachable) break;
   }
   return null;
 }

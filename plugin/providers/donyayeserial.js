@@ -4,12 +4,23 @@
  * Note: Download servers require an Iranian IP (disable VPN when streaming).
  */
 
-var DEFAULT_DS_DATA_BASE =
-  'https://raw.githubusercontent.com/sharifidanial2006/Film2Media-Nuvio/main/plugin/data/ds';
+var DEFAULT_DS_DATA_BASES = [
+  'https://cdn.jsdelivr.net/gh/sharifidanial2006/Film2Media-Nuvio@main/plugin/data/ds',
+  'https://raw.githubusercontent.com/sharifidanial2006/Film2Media-Nuvio/main/plugin/data/ds',
+];
 var TMDB_BASE = 'https://api.themoviedb.org/3';
-var TMDB_KEY = '439c478a771f35c05022f9feabcca01c';
+var FALLBACK_TMDB_KEY = '439c478a771f35c05022f9feabcca01c';
 var WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
+var WIKIDATA_HEADERS = {
+  'User-Agent': 'NuvioPlugin/1.4 (DonyayeSerial)',
+  'Api-User-Agent': 'NuvioPlugin/1.4',
+};
 var SHARD_COUNT = 64;
+
+function getTmdbKey() {
+  if (typeof TMDB_API_KEY !== 'undefined' && TMDB_API_KEY) return TMDB_API_KEY;
+  return FALLBACK_TMDB_KEY;
+}
 
 var UA_HEADERS = {
   'User-Agent':
@@ -54,11 +65,11 @@ function timedFetch(url, options, timeoutMs) {
   });
 }
 
-function getDataBase() {
+function getDataBases() {
   if (typeof globalThis !== 'undefined' && globalThis.__DS_DATA_BASE__) {
-    return globalThis.__DS_DATA_BASE__;
+    return [globalThis.__DS_DATA_BASE__];
   }
-  return DEFAULT_DS_DATA_BASE;
+  return DEFAULT_DS_DATA_BASES;
 }
 
 function getShardKey(imdbId) {
@@ -112,14 +123,14 @@ async function resolveImdbFromWikidata(tmdbId, isTv) {
   try {
     var prop = isTv ? 'P4983' : 'P4947';
     var sUrl = WIKIDATA_API + '?action=query&list=search&srsearch=haswbstatement:' + prop + '=' + encodeURIComponent(tmdbId) + '&format=json&origin=*';
-    var sRes = await timedFetch(sUrl, { headers: { 'User-Agent': UA_HEADERS['User-Agent'] } }, 4500);
+    var sRes = await timedFetch(sUrl, { headers: WIKIDATA_HEADERS }, 6000);
     if (!sRes || !sRes.ok) return null;
     var sData = await sRes.json();
     var qid = sData && sData.query && sData.query.search && sData.query.search[0] && sData.query.search[0].title;
     if (!qid) return null;
 
     var eUrl = WIKIDATA_API + '?action=wbgetentities&ids=' + encodeURIComponent(qid) + '&props=claims&format=json&origin=*';
-    var eRes = await timedFetch(eUrl, { headers: { 'User-Agent': UA_HEADERS['User-Agent'] } }, 4500);
+    var eRes = await timedFetch(eUrl, { headers: WIKIDATA_HEADERS }, 6000);
     if (!eRes || !eRes.ok) return null;
     var eData = await eRes.json();
     var ent = eData && eData.entities && eData.entities[qid];
@@ -145,7 +156,7 @@ async function resolveImdbId(tmdbOrImdbId, mediaType) {
 
   function fetchTmdbImdb() {
     return timedFetch(
-      TMDB_BASE + '/' + tType + '/' + encodeURIComponent(idStr) + '/external_ids?api_key=' + TMDB_KEY,
+      TMDB_BASE + '/' + tType + '/' + encodeURIComponent(idStr) + '/external_ids?api_key=' + getTmdbKey(),
       {},
       6000
     )
@@ -191,13 +202,21 @@ async function loadShard(shardKey) {
   if (cached && (Date.now() - cached.ts) < CACHE_TTL_MS) {
     return cached.data;
   }
-  var url = getDataBase() + '/' + shardKey + '.json';
-  var res = await timedFetch(url, {}, 7500);
-  if (!res) res = await timedFetch(url, {}, 7500);
-  if (!res || !res.ok) return null;
-  var data = await res.json();
-  SHARD_CACHE[shardKey] = { ts: Date.now(), data: data };
-  return data;
+  var bases = getDataBases();
+  for (var i = 0; i < bases.length; i++) {
+    var url = bases[i] + '/' + shardKey + '.json';
+    try {
+      var res = await timedFetch(url, {}, 7500);
+      if (res && res.ok) {
+        var data = await res.json();
+        if (data) {
+          SHARD_CACHE[shardKey] = { ts: Date.now(), data: data };
+          return data;
+        }
+      }
+    } catch (e) {}
+  }
+  return null;
 }
 
 function resolveHref(folderUrl, href) {
