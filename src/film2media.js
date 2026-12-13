@@ -102,18 +102,36 @@ export function parseSeasonNumber(text = '') {
 }
 
 export function parseSeasonEpisodeFromUrl(url = '') {
-  const match = String(url).match(/[.\s_/-]S(\d{1,2})E(\d{1,3})(?:[.\s_-]|$)/i);
-  if (!match) return null;
+  const cleanUrl = String(url).split('?')[0];
+  const multiMatch = cleanUrl.match(/[.\s_/-]S(\d{1,2})E(\d{1,3})(?:-?E?(\d{1,3}))?(?:[.\s_-]|$)/i);
+  if (!multiMatch) return null;
+  const season = parseInt(multiMatch[1], 10);
+  const epStart = parseInt(multiMatch[2], 10);
+  const epEnd = multiMatch[3] ? parseInt(multiMatch[3], 10) : epStart;
   return {
-    season: parseInt(match[1], 10),
-    episode: parseInt(match[2], 10),
+    season,
+    epStart,
+    epEnd: epEnd >= epStart && epEnd - epStart <= 10 ? epEnd : epStart,
   };
 }
 
-export function parseEpisodeNumberFromLabel(label = '') {
+export function parseEpisodeRangeFromLabel(label = '') {
   const clean = toEnglishDigits(label);
+  const rangeMatch = clean.match(/(?:قسمت|episode|ep|e)\s*0*(\d{1,3})\s*(?:تا|[-–])\s*0*(\d{1,3})/i);
+  if (rangeMatch) {
+    const start = parseInt(rangeMatch[1], 10);
+    const end = parseInt(rangeMatch[2], 10);
+    return { start, end: end >= start && end - start <= 10 ? end : start };
+  }
   const m = clean.match(/(?:قسمت|episode|ep|e)\s*0*(\d{1,3})/i) || clean.match(/\b0*(\d{1,3})\b/);
-  return m ? parseInt(m[1], 10) : null;
+  if (!m) return null;
+  const n = parseInt(m[1], 10);
+  return { start: n, end: n };
+}
+
+export function parseEpisodeNumberFromLabel(label = '') {
+  const r = parseEpisodeRangeFromLabel(label);
+  return r ? r.start : null;
 }
 
 export function detectQualityTag(qualityText = '', url = '') {
@@ -132,11 +150,20 @@ export function detectCodecTags(qualityText = '', url = '') {
   if (/x265|hevc/i.test(combined)) tags.push('x265');
   else if (/x264/i.test(combined)) tags.push('x264');
   if (/10bit/i.test(combined)) tags.push('10bit');
-  if (/bluray/i.test(combined)) tags.push('BluRay');
-  else if (/web-?dl/i.test(combined)) tags.push('WEB-DL');
-  else if (/webrip/i.test(combined)) tags.push('WEBRip');
-  else if (/hdrip/i.test(combined)) tags.push('HDRip');
-  else if (/hdtv/i.test(combined)) tags.push('HDTV');
+
+  // Prefer the actual video filename in URL for source tag before falling back to box text
+  const urlSource = url.split('?')[0];
+  if (/bluray/i.test(urlSource)) tags.push('BluRay');
+  else if (/web-?dl/i.test(urlSource)) tags.push('WEB-DL');
+  else if (/webrip/i.test(urlSource)) tags.push('WEBRip');
+  else if (/hdrip/i.test(urlSource)) tags.push('HDRip');
+  else if (/hdtv/i.test(urlSource)) tags.push('HDTV');
+  else if (/bluray/i.test(qualityText)) tags.push('BluRay');
+  else if (/web-?dl/i.test(qualityText)) tags.push('WEB-DL');
+  else if (/webrip/i.test(qualityText)) tags.push('WEBRip');
+  else if (/hdrip/i.test(qualityText)) tags.push('HDRip');
+  else if (/hdtv/i.test(qualityText)) tags.push('HDTV');
+
   return tags.join(' • ');
 }
 
@@ -332,7 +359,7 @@ export async function findMatchingF2mPost(titles, year, type, baseUrl = DEFAULT_
   for (const endpoint of [primaryEndpoint, secondaryEndpoint]) {
     for (const title of titleList.slice(0, 3)) {
       const cleanQuery = title.replace(/[:\-–—]/g, ' ').replace(/\s+/g, ' ').trim();
-      const searchUrl = `${baseUrl}/wp-json/wp/v2/${endpoint}?search=${encodeURIComponent(cleanQuery)}&per_page=10`;
+      const searchUrl = `${baseUrl}/wp-json/wp/v2/${endpoint}?search=${encodeURIComponent(cleanQuery)}&per_page=8&_fields=id,title,link,slug`;
       const res = await safeFetch(searchUrl, { headers: F2M_HEADERS });
       if (!res || !res.ok) continue;
 
@@ -432,19 +459,19 @@ export function extractStreamsFromParsed(parsed, { season = null, episode = null
             for (const ep of item.episodes) {
               const fromUrl = parseSeasonEpisodeFromUrl(ep.url);
               if (fromUrl) {
-                if (fromUrl.season === targetSeason && fromUrl.episode === targetEpisode) {
+                if (fromUrl.season === targetSeason && targetEpisode >= fromUrl.epStart && targetEpisode <= fromUrl.epEnd) {
                   pushUnique(buildStreamEntry(box, item, ep.url, ep.label));
                 }
               } else if (detectedSeason === targetSeason) {
-                const epNum = parseEpisodeNumberFromLabel(ep.label);
-                if (epNum === targetEpisode) {
+                const epRange = parseEpisodeRangeFromLabel(ep.label);
+                if (epRange && targetEpisode >= epRange.start && targetEpisode <= epRange.end) {
                   pushUnique(buildStreamEntry(box, item, ep.url, ep.label));
                 }
               }
             }
           } else if (item.url && detectedSeason === targetSeason) {
             const fromUrl = parseSeasonEpisodeFromUrl(item.url);
-            if (!fromUrl || (fromUrl.season === targetSeason && fromUrl.episode === targetEpisode)) {
+            if (!fromUrl || (fromUrl.season === targetSeason && targetEpisode >= fromUrl.epStart && targetEpisode <= fromUrl.epEnd)) {
               pushUnique(buildStreamEntry(box, item, item.url));
             }
           }
@@ -461,12 +488,12 @@ export function extractStreamsFromParsed(parsed, { season = null, episode = null
           for (const ep of item.episodes) {
             const fromUrl = parseSeasonEpisodeFromUrl(ep.url);
             if (fromUrl) {
-              if (fromUrl.season === targetSeason && fromUrl.episode === targetEpisode) {
+              if (fromUrl.season === targetSeason && targetEpisode >= fromUrl.epStart && targetEpisode <= fromUrl.epEnd) {
                 pushUnique(buildStreamEntry(box, item, ep.url, ep.label));
               }
             } else {
-              const epNum = parseEpisodeNumberFromLabel(ep.label);
-              if (targetSeason === 1 && epNum === targetEpisode) {
+              const epRange = parseEpisodeRangeFromLabel(ep.label);
+              if (targetSeason === 1 && epRange && targetEpisode >= epRange.start && targetEpisode <= epRange.end) {
                 pushUnique(buildStreamEntry(box, item, ep.url, ep.label));
               }
             }
