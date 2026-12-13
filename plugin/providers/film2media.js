@@ -42,7 +42,7 @@ var PERSIAN_ORDINALS = [
 ];
 
 function isTvQuickJsRuntime() {
-  return (typeof __native_fetch === 'function') || (typeof setTimeout !== 'function');
+  return typeof setTimeout !== 'function';
 }
 
 function timedFetch(url, options, timeoutMs) {

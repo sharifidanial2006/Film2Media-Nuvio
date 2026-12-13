@@ -35,7 +35,7 @@ var CACHE_TTL_MS = 10 * 60 * 1000;
 var IMDB_CACHE_TTL_MS = 60 * 60 * 1000;
 
 function isTvQuickJsRuntime() {
-  return (typeof __native_fetch === 'function') || (typeof setTimeout !== 'function');
+  return typeof setTimeout !== 'function';
 }
 
 function timedFetch(url, options, timeoutMs) {
