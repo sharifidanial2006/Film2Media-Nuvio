@@ -1,12 +1,12 @@
 {
   "name": "Film2Media & DonyayeSerial Nuvio",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "scrapers": [
     {
       "id": "film2media",
       "name": "Film2Media",
       "description": "پخش و دانلود فیلم و سریال از سایت Film2Media (دوبله فارسی، زیرنویس چسبیده و نسخه اصلی)",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "author": "CineView",
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/film2media.js",
@@ -18,7 +18,7 @@
       "id": "donyayeserial",
       "name": "DonyayeSerial",
       "description": "آرشیو ۲۷ هزار فیلم و سریال از دنیای سریال (دوبله فارسی، زیرنویس فارسی و نسخه اصلی - نیازمند آی‌پی ایران)",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "author": "CineView",
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/donyayeserial.js",
