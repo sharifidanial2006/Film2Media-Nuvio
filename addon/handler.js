@@ -224,7 +224,7 @@ async function handleCatalog(type, catalogId, extraStr, baseUrl) {
 
   const skip = parseInt(params.skip || '0', 10) || 0;
   const search = (params.search || '').trim();
-  const perPage = 18;
+  const perPage = 12;
   const page = Math.floor(skip / perPage) + 1;
   const ep = type === 'series' ? 'series' : 'posts';
 
@@ -246,24 +246,30 @@ async function handleCatalog(type, catalogId, extraStr, baseUrl) {
   }
   if (!Array.isArray(posts)) return { metas: [] };
 
-  const metas = await Promise.all(
-    posts.map(async (p) => {
-      const rawTitle = decodeHtml(p.title?.rendered || '');
-      const { enTitle, year } = extractEnglishTitleAndYear(rawTitle, p.slug || '');
-      const thumb = p._embedded?.['wp:featuredmedia']?.[0]?.source_url || '';
-      const cm = await lookupCinemetaMatch(type, enTitle, year);
+  // Process Cinemeta enrichment in small batches of 4 to avoid saturating connections
+  const metas = [];
+  for (let i = 0; i < posts.length; i += 4) {
+    const batch = posts.slice(i, i + 4);
+    const resolved = await Promise.all(
+      batch.map(async (p) => {
+        const rawTitle = decodeHtml(p.title?.rendered || '');
+        const { enTitle, year } = extractEnglishTitleAndYear(rawTitle, p.slug || '');
+        const thumb = p._embedded?.['wp:featuredmedia']?.[0]?.source_url || '';
+        const cm = await lookupCinemetaMatch(type, enTitle, year);
 
-      return {
-        id: cm?.id || `f2m:${p.id}`,
-        type: type === 'series' ? 'series' : 'movie',
-        name: cm?.name || enTitle || rawTitle,
-        poster: cm?.poster || thumb || undefined,
-        background: cm?.background || thumb || undefined,
-        releaseInfo: cm?.releaseInfo || year || undefined,
-        description: cm?.description || rawTitle,
-      };
-    })
-  );
+        return {
+          id: cm?.id || `f2m:${p.id}`,
+          type: type === 'series' ? 'series' : 'movie',
+          name: cm?.name || enTitle || rawTitle,
+          poster: cm?.poster || thumb || undefined,
+          background: cm?.background || thumb || undefined,
+          releaseInfo: cm?.releaseInfo || year || undefined,
+          description: cm?.description || rawTitle,
+        };
+      })
+    );
+    metas.push(...resolved);
+  }
 
   const payload = { metas };
   cacheSet(cKey, payload, 600_000);
