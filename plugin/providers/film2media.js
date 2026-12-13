@@ -408,7 +408,7 @@ async function findMatchingF2mPost(titles, year, isTv) {
     var ep = endpoints[eIdx];
     for (var tIdx = 0; tIdx < Math.min(titles.length, 3); tIdx++) {
       var cleanQuery = titles[tIdx].replace(/[:\-–—]/g, ' ').replace(/\s+/g, ' ').trim();
-      var searchUrl = F2M_BASE + '/wp-json/wp/v2/' + ep + '?search=' + encodeURIComponent(cleanQuery) + '&per_page=10';
+      var searchUrl = F2M_BASE + '/wp-json/wp/v2/' + ep + '?search=' + encodeURIComponent(cleanQuery) + '&per_page=8&_fields=id,title,link,slug';
       try {
         var res = await timedFetch(searchUrl, { headers: UA_HEADERS }, 7500);
         if (!res) res = await timedFetch(searchUrl, { headers: UA_HEADERS }, 7500);
@@ -439,7 +439,7 @@ function formatBytes(bytes) {
   return Math.round(b / 1048576) + ' MB';
 }
 
-async function fetchUrlSize(url) {
+async function fetchUrlSize(url, budgetMs) {
   var cacheKey = String(url || '').split('?')[0];
   var cached = SIZE_CACHE[cacheKey];
   if (cached) {
@@ -447,11 +447,14 @@ async function fetchUrlSize(url) {
     if ((Date.now() - cached.ts) < ttl) return cached.size;
   }
 
+  var timeout = Math.min(budgetMs || 1200, 1500);
+  if (timeout < 350) return '';
+
   try {
     var headRes = await timedFetch(url, {
       method: 'HEAD',
       headers: { 'User-Agent': UA_HEADERS['User-Agent'] },
-    }, 2200);
+    }, timeout);
 
     if (headRes && headRes.ok && headRes.headers && typeof headRes.headers.get === 'function') {
       var headLen = parseInt(headRes.headers.get('content-length') || '0', 10);
@@ -461,35 +464,13 @@ async function fetchUrlSize(url) {
         return formatted;
       }
     }
-
-    // Fallback: partial Range GET only if server replied (e.g. 405/200 without Content-Length), not on 503 or timeout
-    if (headRes && headRes.status !== 503 && headRes.status !== 403) {
-      var rangeRes = await timedFetch(url, {
-        method: 'GET',
-        headers: {
-          'User-Agent': UA_HEADERS['User-Agent'],
-          Range: 'bytes=0-0',
-        },
-      }, 2200);
-
-      if (rangeRes && rangeRes.ok && rangeRes.headers && typeof rangeRes.headers.get === 'function') {
-        var cr = rangeRes.headers.get('content-range') || '';
-        var m = cr.match(/\/(\d+)$/);
-        var total = m ? parseInt(m[1], 10) : parseInt(rangeRes.headers.get('content-length') || '0', 10);
-        if (total > 100000) {
-          var fmt2 = formatBytes(total);
-          SIZE_CACHE[cacheKey] = { ts: Date.now(), size: fmt2 };
-          return fmt2;
-        }
-      }
-    }
   } catch (e) {}
 
   SIZE_CACHE[cacheKey] = { ts: Date.now(), size: '' };
   return '';
 }
 
-async function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum) {
+async function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum, startTime) {
   var QUALITY_RANK = { '2160p': 5, '1080p': 4, '720p': 3, '480p': 2, '360p': 1, HD: 0 };
   var BOX_RANK = { dub: 0, sub: 1, orig: 2 };
   var seen = {};
@@ -572,9 +553,12 @@ async function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum) {
     }
   }
 
+  var remainingBudget = 5500 - (Date.now() - (startTime || Date.now()));
   var sizes = await Promise.all(
     candidates.map(function (c) {
-      return c.item.size ? Promise.resolve(c.item.size) : fetchUrlSize(c.url);
+      if (c.item.size) return Promise.resolve(c.item.size);
+      if (remainingBudget < 400) return Promise.resolve('');
+      return fetchUrlSize(c.url, remainingBudget);
     })
   );
 
@@ -627,6 +611,7 @@ async function formatNuvioStreams(parsed, isTv, seasonNum, episodeNum) {
 }
 
 async function getStreams(tmdbId, mediaType, season, episode) {
+  var startTime = Date.now();
   try {
     var isTv = mediaType === 'tv' || mediaType === 'series';
     var meta = await resolveMeta(tmdbId, mediaType);
@@ -653,7 +638,8 @@ async function getStreams(tmdbId, mediaType, season, episode) {
       parsed,
       isTv,
       season !== undefined && season !== null ? season : null,
-      episode !== undefined && episode !== null ? episode : null
+      episode !== undefined && episode !== null ? episode : null,
+      startTime
     );
   } catch (err) {
     if (typeof console !== 'undefined' && console.error) {

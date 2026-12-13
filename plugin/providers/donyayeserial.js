@@ -176,7 +176,8 @@ async function loadShard(shardKey) {
     return cached.data;
   }
   var url = getDataBase() + '/' + shardKey + '.json';
-  var res = await timedFetch(url, {}, 5000);
+  var res = await timedFetch(url, {}, 7500);
+  if (!res) res = await timedFetch(url, {}, 7500);
   if (!res || !res.ok) return null;
   var data = await res.json();
   SHARD_CACHE[shardKey] = { ts: Date.now(), data: data };
