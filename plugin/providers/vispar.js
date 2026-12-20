@@ -1,21 +1,27 @@
 /**
- * Vispar (TssHack/vispar public API proxy) Native Provider for Nuvio
- * Supports Movies and TV Series (Persian Dubbed, SoftSub, HardSub, and Original).
- * Note: Uses Vispar's documented public API proxy (cdnd.ehsanjs.ir/api).
+ * Vispar / CCloud Native Provider for Nuvio
+ * Both Vispar (TssHack/vispar) and CCloud (code3-dev/CCloud) share the same backend API.
+ * Uses CCloud's direct servers with failover to Vispar's public proxy (cdnd.ehsanjs.ir/api).
  * Direct video links are hosted on Iranian peering servers (dlserver1010.info).
  */
 
-var VISPAR_API_BASE = 'https://cdnd.ehsanjs.ir/api';
+var CCLOUD_API_KEY = '4F5A9C3D9A86FA54EACEDDD635185';
+var API_ENDPOINTS = [
+  { base: 'https://server-hi-speed-iran.info/api', key: CCLOUD_API_KEY },
+  { base: 'https://hostinnegar.com/api', key: CCLOUD_API_KEY },
+  { base: 'https://cdnd.ehsanjs.ir/api', key: '' },
+];
+var ACTIVE_ENDPOINT_IDX = 0;
 var TMDB_BASE = 'https://api.themoviedb.org/3';
 var FALLBACK_TMDB_KEY = '439c478a771f35c05022f9feabcca01c';
 var CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
 var WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
 var WIKIDATA_HEADERS = {
-  'User-Agent': 'NuvioPlugin/2.0 (Vispar)',
-  'Api-User-Agent': 'NuvioPlugin/2.0',
+  'User-Agent': 'NuvioPlugin/2.2 (Vispar-CCloud)',
+  'Api-User-Agent': 'NuvioPlugin/2.2',
 };
 var API_HEADERS = {
-  'User-Agent': 'NuvioPlugin/2.0 (Vispar)',
+  'User-Agent': 'NuvioPlugin/2.2 (Vispar-CCloud)',
   Accept: 'application/json',
 };
 
@@ -443,6 +449,29 @@ async function resolveMeta(tmdbOrImdbId, mediaType) {
   return result;
 }
 
+async function fetchApiJson(segments, timeoutMs) {
+  var pathParts = [];
+  for (var pi = 0; pi < segments.length; pi++) {
+    pathParts.push(encodeURIComponent(String(segments[pi])));
+  }
+  var total = API_ENDPOINTS.length;
+  for (var attempt = 0; attempt < total; attempt++) {
+    var idx = (ACTIVE_ENDPOINT_IDX + attempt) % total;
+    var ep = API_ENDPOINTS[idx];
+    var url = ep.base + '/' + pathParts.join('/') + (ep.key ? '/' + encodeURIComponent(ep.key) : '') + '/';
+    var res = await timedFetch(url, { headers: API_HEADERS }, timeoutMs || 7000);
+    if (!res || !res.ok) continue;
+    try {
+      var data = await res.json();
+      if (data) {
+        ACTIVE_ENDPOINT_IDX = idx;
+        return data;
+      }
+    } catch (e) {}
+  }
+  return null;
+}
+
 async function searchVispar(query) {
   var q = String(query || '').trim();
   if (!q) return [];
@@ -452,17 +481,11 @@ async function searchVispar(query) {
     return cached.data;
   }
 
-  var url = VISPAR_API_BASE + '/search/' + encodeURIComponent(q) + '/';
-  var res = await timedFetch(url, { headers: API_HEADERS }, 9000);
-  if (!res || !res.ok) return [];
-  try {
-    var data = await res.json();
-    var posters = Array.isArray(data) ? data : (data && Array.isArray(data.posters) ? data.posters : []);
-    SEARCH_CACHE[key] = { ts: Date.now(), data: posters };
-    return posters;
-  } catch (e) {
-    return [];
-  }
+  var data = await fetchApiJson(['search', q], 7000);
+  if (!data) return [];
+  var posters = Array.isArray(data) ? data : (Array.isArray(data.posters) ? data.posters : []);
+  SEARCH_CACHE[key] = { ts: Date.now(), data: posters };
+  return posters;
 }
 
 async function fetchSeasons(seriesId) {
@@ -472,17 +495,11 @@ async function fetchSeasons(seriesId) {
     return cached.data;
   }
 
-  var url = VISPAR_API_BASE + '/season/by/serie/' + encodeURIComponent(key) + '/';
-  var res = await timedFetch(url, { headers: API_HEADERS }, 10000);
-  if (!res || !res.ok) return [];
-  try {
-    var data = await res.json();
-    var seasons = Array.isArray(data) ? data : [];
-    SEASON_CACHE[key] = { ts: Date.now(), data: seasons };
-    return seasons;
-  } catch (e) {
-    return [];
-  }
+  var data = await fetchApiJson(['season', 'by', 'serie', key], 9000);
+  if (!data) return [];
+  var seasons = Array.isArray(data) ? data : [];
+  SEASON_CACHE[key] = { ts: Date.now(), data: seasons };
+  return seasons;
 }
 
 function buildStreamRecord(source, seasonTitle) {
@@ -504,7 +521,7 @@ function buildStreamRecord(source, seasonTitle) {
   if (sizeStr) parts.push(sizeStr);
   parts.push(ext);
   var techLine = parts.join(' • ');
-  var displayName = audioLabel + ' (VP)  |  \u200E' + techLine;
+  var displayName = audioLabel + ' (CC/VP)  |  \u200E' + techLine;
 
   var QUALITY_RANK = { '2160p': 5, '1080p': 4, '720p': 3, '480p': 2, '360p': 1, HD: 0 };
   return {
