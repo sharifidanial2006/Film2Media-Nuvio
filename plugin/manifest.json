@@ -1,15 +1,27 @@
 {
-  "name": "Film2Media & DonyayeSerial Nuvio",
-  "version": "1.4.0",
+  "name": "Persian Nuvio (Vispar, MoviePlus, DonyayeSerial)",
+  "version": "2.1.0",
   "scrapers": [
     {
-      "id": "film2media",
-      "name": "Film2Media",
-      "description": "پخش و دانلود فیلم و سریال از سایت Film2Media (دوبله فارسی، زیرنویس چسبیده و نسخه اصلی)",
-      "version": "1.4.0",
+      "id": "vispar",
+      "name": "Vispar",
+      "description": "پخش و دانلود فیلم و سریال از ویسپار (دوبله فارسی، زیرنویس فارسی و نسخه اصلی - سرورهای لینک معمولاً نیازمند آی‌پی ایران)",
+      "version": "2.0.0",
       "author": "CineView",
       "supportedTypes": ["movie", "tv"],
-      "filename": "providers/film2media.js",
+      "filename": "providers/vispar.js",
+      "enabled": true,
+      "formats": ["mkv", "mp4"],
+      "contentLanguage": ["fa", "en"]
+    },
+    {
+      "id": "movieplus",
+      "name": "MoviePlus",
+      "description": "پخش و دانلود فیلم و سریال از مووی‌پلاس (لینک مستقیم HTTPS، دوبله فارسی و زیرنویس - برای سریال‌های خیلی بزرگ ممکن است سقف ۱ مگابایت Nuvio فقط فصل‌های ابتدایی را نشان دهد)",
+      "version": "2.1.0",
+      "author": "CineView",
+      "supportedTypes": ["movie", "tv"],
+      "filename": "providers/movieplus.js",
       "enabled": true,
       "formats": ["mkv", "mp4"],
       "contentLanguage": ["fa", "en"]
