@@ -1,12 +1,12 @@
 {
-  "name": "Persian Nuvio (Vispar, MoviePlus, DonyayeSerial)",
-  "version": "2.1.0",
+  "name": "Persian Nuvio (Vispar/CCloud, MoviePlus, DonyayeSerial)",
+  "version": "2.2.0",
   "scrapers": [
     {
       "id": "vispar",
-      "name": "Vispar",
-      "description": "پخش و دانلود فیلم و سریال از ویسپار (دوبله فارسی، زیرنویس فارسی و نسخه اصلی - سرورهای لینک معمولاً نیازمند آی‌پی ایران)",
-      "version": "2.0.0",
+      "name": "Vispar / CCloud",
+      "description": "پخش و دانلود فیلم و سریال از CCloud و ویسپار با ۳ سرور پشتیبان (دوبله فارسی، زیرنویس فارسی و نسخه اصلی - سرورهای لینک معمولاً نیازمند آی‌پی ایران)",
+      "version": "2.2.0",
       "author": "CineView",
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/vispar.js",
