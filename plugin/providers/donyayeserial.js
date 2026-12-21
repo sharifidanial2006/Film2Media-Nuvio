@@ -16,6 +16,14 @@ var WIKIDATA_HEADERS = {
   'Api-User-Agent': 'NuvioPlugin/1.4',
 };
 var SHARD_COUNT = 64;
+var CURRENT_DL_HOST = 'farsi-servicesapi.icu';
+
+function rewriteDownloadHost(url) {
+  return String(url || '').replace(
+    /^(https?:\/\/(?:dls\d*\.)?)(?:fardadkhodro-host\.top|iran-gamecenter-host\.com|film2cinemaha\.top|aparatchi-dlcenter\.top)(?=\/|$)/i,
+    '$1' + CURRENT_DL_HOST
+  );
+}
 
 function getTmdbKey() {
   if (typeof TMDB_API_KEY !== 'undefined' && TMDB_API_KEY) return TMDB_API_KEY;
@@ -230,8 +238,16 @@ function resolveHref(folderUrl, href) {
   return base + href.replace(/^\.\//, '');
 }
 
+function safeDecode(s) {
+  try {
+    return decodeURIComponent(String(s || ''));
+  } catch (e) {
+    return String(s || '');
+  }
+}
+
 function matchesSeasonEpisode(filename, season, episode) {
-  var clean = decodeURIComponent(String(filename || '')).split('?')[0];
+  var clean = safeDecode(filename).split('?')[0];
   var s = parseInt(season, 10);
   var e = parseInt(episode, 10);
 
@@ -317,7 +333,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
           var quality = row[0] || '';
           var release = row[1] || '';
           var size = row[2] || '';
-          var fileUrl = row[3] || '';
+          var fileUrl = rewriteDownloadHost(row[3] || '');
           if (!fileUrl) continue;
 
           var qTag = detectQualityTag(quality);
@@ -357,8 +373,9 @@ async function getStreams(tmdbId, mediaType, season, episode) {
         var folderList = seasonsMap[targetSeason] || [];
         for (var fi = 0; fi < folderList.length; fi++) {
           (function (vKeyInner, fRow) {
+            var folderUrl = rewriteDownloadHost(fRow[2]);
             tasks.push(
-              fetchFolderEpisodeUrl(fRow[2], targetSeason, targetEpisode).then(function (epUrl) {
+              fetchFolderEpisodeUrl(folderUrl, targetSeason, targetEpisode).then(function (epUrl) {
                 if (!epUrl) return;
                 var quality = fRow[0] || '';
                 var avgBytes = fRow[1] || 0;
@@ -414,6 +431,7 @@ if (typeof module !== 'undefined' && module.exports) {
     getStreams: getStreams,
     getShardKey: getShardKey,
     matchesSeasonEpisode: matchesSeasonEpisode,
+    rewriteDownloadHost: rewriteDownloadHost,
   };
 }
 if (typeof globalThis !== 'undefined') {
